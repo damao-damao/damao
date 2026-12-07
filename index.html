@@ -540,6 +540,7 @@
         <button class="control-btn" id="stopBtn" style="display: none;">停止</button>
     </div>
     <button class="control-btn" id="addWordBtn" title="将选中文字加入生词本">➕加单词</button>
+    <button class="control-btn" id="editBtn" title="编辑正文">✏️编辑</button>
     <select class="voice-select" id="voiceSelect"><option value="">使用系统默认语音</option></select>
     <div class="speed-control">
         <input type="range" id="speedSlider" min="0.5" max="1.5" step="0.1" value="1">
@@ -645,6 +646,7 @@
     const docSelect = document.getElementById('docSelect');
     const vocabBar = document.getElementById('vocabBar');
     const cycleBtn = document.getElementById('cycleBtn');
+    const editBtn = document.getElementById('editBtn');
 
     const modeReadBtn = document.getElementById('modeRead');
     const modeReviewBtn = document.getElementById('modeReview');
@@ -1203,7 +1205,6 @@
         if (!text || text.trim() === '请上传 .txt、.docx、.xlsx 或 .pdf 文件开始阅读' || text.trim() === '') {
             showToast('请先上传文件'); return;
         }
-        loadVoices();
         // 兜底：即使检测不到语音列表，也直接尝试使用浏览器默认语音播放
         if (isReadingText) {
             speechSynthesis.cancel();
@@ -1225,6 +1226,28 @@
         }
         addToVocabFromSelection();
         showToast('已加入生词本');
+    });
+
+    // 编辑正文：点击后可手动修改文本，文档记录仍保存在“我的文档”中
+    editBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isEditable = textArea.isContentEditable;
+        if (isEditable) {
+            // 退出编辑模式
+            textArea.contentEditable = 'false';
+            editBtn.textContent = '✏️编辑';
+            editBtn.title = '编辑正文';
+            textArea.style.outline = 'none';
+            showToast('编辑已关闭');
+        } else {
+            // 进入编辑模式
+            textArea.contentEditable = 'true';
+            editBtn.textContent = '🔒完成';
+            editBtn.title = '点击完成编辑';
+            textArea.style.outline = '2px solid #ffd700';
+            textArea.focus();
+            showToast('编辑已开启，可修改正文');
+        }
     });
 
     pauseBtn.addEventListener('click', () => {
