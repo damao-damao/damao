@@ -1067,42 +1067,38 @@
         return text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
     }
 
-    // ============ 15. 全文阅读：分句 ============
+    // ============ 15. 全文阅读：分句（按固定长度切分，确保不会提前结束） ============
     function splitIntoChunks(text) {
-        const rawSentences = [];
-        const separatorRegex = /([.!?]+|\n)/;
-        const parts = text.split(separatorRegex);
-        let buf = '';
-        for (let i = 0; i < parts.length; i++) {
-            const part = parts[i];
-            if (separatorRegex.test(part)) {
-                buf = (buf || '') + part;
-                if (buf.trim().length > 0) {
-                    rawSentences.push(buf.trim());
-                    buf = '';
-                }
-            } else {
-                buf = (buf || '') + part;
-            }
-        }
-        if (buf && buf.trim().length > 0) {
-            rawSentences.push(buf.trim());
-        }
         const chunks = [];
         let i = 0;
-        while (i < rawSentences.length) {
-            let chunk = rawSentences[i];
-            i++;
-            while (chunk.length < 50 && i < rawSentences.length) {
-                chunk = chunk + ' ' + rawSentences[i];
-                i++;
+        while (i < text.length) {
+            let end = i + 100; // 每段约 100 字
+            if (end > text.length) end = text.length;
+            // 尽量在标点符号处截断，避免单词/句子被切半
+            const lastPunct = Math.max(
+                text.lastIndexOf('.', i, end),
+                text.lastIndexOf('!', i, end),
+                text.lastIndexOf('?', i, end),
+                text.lastIndexOf('。', i, end),
+                text.lastIndexOf('！', i, end),
+                text.lastIndexOf('？', i, end),
+                text.lastIndexOf('；', i, end),
+                text.lastIndexOf('：', i, end),
+                text.lastIndexOf('\n', i, end)
+            );
+            if (lastPunct > i && lastPunct < end) {
+                end = lastPunct + 1;
             }
-            chunks.push(chunk);
+            const chunk = text.substring(i, end).trim();
+            if (chunk.length > 0) {
+                chunks.push(chunk);
+            }
+            i = end;
         }
         return chunks;
     }
 
-    // ============ 16. 全文阅读：播放（语音兜底） ============
+    // ============ 16. 全文阅读：播放（分句 + 定时器推进，彻底避免 Chrome 中断） ============
     function playFullText(text) {
         stopCycleTTS();
         speechSynthesis.cancel();
@@ -1110,14 +1106,25 @@
         // 兜底：即使检测不到语音列表，也直接尝试使用浏览器默认语音播放
         const cleaned = cleanText(text);
         if (!cleaned) return;
-        fullTextChunks = splitIntoChunks(cleaned);
+
+        // 分句，每句控制在 80-150 字，减少 utterance 数量但又不会太长
+        fullTextChunks = splitIntoChunks(cleaned).filter(c => c && c.trim().length > 0);
+        if (fullTextChunks.length === 0) return;
         currentChunkIndex = 0;
         isReadingText = true;
         isPaused = false;
         playBtn.style.display = 'none';
         pauseBtn.style.display = 'inline-block';
         stopBtn.style.display = 'inline-block';
+
         speakNextFullTextChunk();
+    }
+
+    // 估算一段文本的播放时长（毫秒）：中文按 0.10 秒/字，英文按 0.05 秒/字，加 600ms 缓冲
+    function estimateDurationMs(chunk) {
+        const chineseLen = (chunk.match(/[\u4e00-\u9fa5]/g) || []).length;
+        const otherLen = chunk.length - chineseLen;
+        return Math.max(chineseLen * 100 + otherLen * 50 + 600, 1200);
     }
 
     function speakNextFullTextChunk() {
@@ -1128,7 +1135,7 @@
             currentChunkIndex = 0;
             playBtn.style.display = 'inline-block';
             pauseBtn.style.display = 'none';
-            stopBtn.style.display = 'none';
+            stopBtn.style.display = 'inline-block';
             if (currentHighlightedSpan) {
                 currentHighlightedSpan.classList.remove('highlighted');
                 currentHighlightedSpan = null;
@@ -1146,32 +1153,47 @@
             if (voiceName && voiceName.length > 0) {
                 const voices = speechSynthesis.getVoices();
                 const voice = voices.find(v => v.name === voiceName);
-                if (voice) utterance.voice = voice;
+                if (voice) {
+                    utterance.voice = voice;
+                    utterance.lang = voice.lang;
+                }
             }
+            if (!utterance.lang) {
+                const hasChinese = /[\u4e00-\u9fa5]/.test(chunk);
+                utterance.lang = hasChinese ? 'zh-CN' : 'en-US';
+            }
+            // onend 清理 currentUtterance，不在这里调用下一句（全部交给定时器）
             utterance.onend = () => {
-                currentUtterance = null;
-                if (isReadingText && !isPaused) {
-                    fullTextTimer = setTimeout(() => { speakNextFullTextChunk(); }, 120);
+                if (currentUtterance === utterance) {
+                    currentUtterance = null;
                 }
             };
             utterance.onerror = (e) => {
-                currentUtterance = null;
+                if (currentUtterance === utterance) {
+                    currentUtterance = null;
+                }
                 if (e.error === 'interrupted' || e.error === 'canceled') return;
                 console.error('Full text utterance error:', e);
-                if (isReadingText) {
-                    isReadingText = false;
-                    fullTextChunks = [];
-                    currentChunkIndex = 0;
-                    playBtn.style.display = 'inline-block';
-                    pauseBtn.style.display = 'none';
-                    stopBtn.style.display = 'none';
-                    alert('全文朗读失败: ' + (e.error || '未知错误'));
-                }
             };
             speechSynthesis.speak(utterance);
             currentUtterance = utterance;
+
+            // 基于文本长度的定时器推进下一句，不依赖 Chrome 不稳定的 onend
+            const durationMs = estimateDurationMs(chunk);
+            if (chunkTimer) clearTimeout(chunkTimer);
+            chunkTimer = setTimeout(() => {
+                if (currentUtterance === utterance) {
+                    currentUtterance = null;
+                }
+                if (isReadingText && !isPaused) {
+                    setTimeout(() => { speakNextFullTextChunk(); }, 150);
+                }
+            }, durationMs);
         } catch (e) {
             console.error('speakNextFullTextChunk error:', e);
+            if (isReadingText) {
+                setTimeout(() => { speakNextFullTextChunk(); }, 500);
+            }
         }
     }
 
