@@ -460,6 +460,45 @@
             animation: pulse 1.5s infinite;
         }
 
+        /* 复习卡片：响应式宽度，适配手机 */
+        .card-wrapper { width: 100%; max-width: 520px; min-height: auto; }
+        .card {
+            min-height: 320px;
+            padding: 20px 16px;
+            border-radius: 20px;
+        }
+        .card-content { gap: 14px; }
+        .card-word { font-size: 48px !important; }
+        .card-def-syn { font-size: 15px; }
+        #zhMeaning { font-size: 20px !important; }
+
+        /* 评分按钮加大、扩大点击热区（触屏友好） */
+        .card-actions-bottom .status-btn {
+            min-height: 48px;
+            min-width: 90px;
+            font-size: 15px;
+            padding: 10px 16px;
+            margin: 4px;
+        }
+        .card-actions-top .add-meaning-btn {
+            min-height: 44px;
+            font-size: 14px;
+            padding: 8px 16px;
+        }
+
+        /* 上一个/下一个按钮加大 */
+        .card-nav { gap: 16px; margin-bottom: 120px; }
+        .card-btn {
+            min-height: 48px;
+            min-width: 100px;
+            font-size: 15px;
+            padding: 10px 20px;
+        }
+
+        /* 生词本底部条触屏友好 */
+        #vocabBar { padding: 12px; gap: 10px; }
+        .vocab-speak { width: 32px; height: 32px; font-size: 16px; line-height: 32px; }
+
         /* 正文自动换行，适配屏幕（移动端压缩内边距，显示更多内容） */
         #textArea {
             width: 100%;
@@ -546,6 +585,11 @@
     <div id="cardEmpty" style="display:none; color:#888; margin-top:20px;">暂无生词，请先阅读划词</div>
 </div>
 
+<div id="vocabBar">
+    <span class="vocab-title">生词本</span>
+    <button class="cycle-btn" id="cycleBtn">循环朗读生词本</button>
+</div>
+
 <div class="toast" id="toast">已加入生词本</div>
 <button class="select-btn" id="selectBtn">+</button>
 
@@ -568,7 +612,7 @@
 
     let fullTextChunks = [];
     let currentChunkIndex = 0;
-    let chunkTimer = null;
+    let fullTextTimer = null;
 
     let cycleIndex = 0;
     let cycleTimer = null;
@@ -825,39 +869,75 @@
         reader.onload = (event) => {
             let text = '';
             try {
-                const result = event.target.result;
-                if (result instanceof ArrayBuffer) {
-                    const encs = [normalizeEncoding(selectedEncoding), 'utf-8', 'gb18030'];
-                    for (const enc of encs) {
-                        try {
-                            text = new TextDecoder(enc).decode(result);
-                            if (!text.includes('\uFFFD') || enc === 'gb18030') break;
-                        } catch (e) { console.log(`编码 ${enc} 失败`, e); }
-                    }
-                } else {
-                    text = String(result || '');
-                }
-            } catch (err) {
-                console.log('decode error:', err);
                 text = String(event.target.result || '');
+            } catch (err) {
+                console.log('readAsText 失败，尝试 readAsArrayBuffer:', err);
+                // 回退到 readAsArrayBuffer
+                const reader2 = new FileReader();
+                reader2.onload = (ev2) => {
+                    const result = ev2.target.result;
+                    try {
+                        if (result instanceof ArrayBuffer) {
+                            const encs = [normalizeEncoding(selectedEncoding), 'utf-8', 'gb18030'];
+                            for (const enc of encs) {
+                                try {
+                                    text = new TextDecoder(enc).decode(result);
+                                    if (!text.includes('\uFFFD') || enc === 'gb18030') break;
+                                } catch (e) { console.log(`编码 ${enc} 失败`, e); }
+                            }
+                        } else {
+                            text = String(result || '');
+                        }
+                    } catch (e2) {
+                        console.log('readAsArrayBuffer 也失败:', e2);
+                        text = '';
+                    }
+                    if (!text) {
+                        showToast('文件读取失败');
+                        resetStateAndRender('');
+                        return;
+                    }
+                    console.log('文件读取完成，长度:', text.length);
+                    resetStateAndRender(text, null, fileName);
+                    saveDocument(null, fileName, text);
+                };
+                reader2.onerror = () => {
+                    showToast('文件读取失败');
+                    resetStateAndRender('');
+                };
+                try { reader2.readAsArrayBuffer(file); }
+                catch (e) {
+                    try { reader2.readAsText(file); }
+                    catch (e2) {
+                        showToast('无法读取文件');
+                        resetStateAndRender('');
+                    }
+                }
+                return;
+            }
+            if (!text) {
+                showToast('文件读取失败');
+                resetStateAndRender('');
+                return;
             }
             console.log('文件读取完成，长度:', text.length);
             resetStateAndRender(text, null, fileName);
             saveDocument(null, fileName, text);
         };
         reader.onerror = () => {
-            console.error('FileReader error');
             showToast('文件读取失败');
             resetStateAndRender('');
         };
-        try { reader.readAsArrayBuffer(file); }
+        // QQ 浏览器等对 readAsArrayBuffer 支持差，优先用 readAsText
+        try { reader.readAsText(file, selectedEncoding); }
         catch (e) {
-            console.log('readAsArrayBuffer 失败，回退:', e);
-            try { reader.readAsText(file, selectedEncoding); }
+            try { reader.readAsText(file); }
             catch (e2) {
-                console.log('readAsText 也失败:', e2);
-                showToast('无法读取文件');
-                resetStateAndRender('');
+                try { reader.readAsArrayBuffer(file); }
+                catch (e3) {
+                    showToast('无法读取文件');
+                    resetStateAndRender('');
+                }
             }
         }
     }
@@ -967,7 +1047,7 @@
         if (docSelect && docId) docSelect.value = docId;
     }
 
-    // ============ 12. 分句并渲染（按固定长度切分，确保不会提前结束） ============
+    // ============ 12. 分句并渲染 ============
     function renderText(text) {
         if (!textArea) return;
         textArea.innerHTML = '';
@@ -979,46 +1059,29 @@
             return;
         }
         textArea.classList.remove('empty');
-
-        // 按固定长度切分，每段约 100 字
-        let i = 0;
-        while (i < text.length) {
-            let end = i + 100;
-            if (end > text.length) end = text.length;
-            const lastPunct = Math.max(
-                text.lastIndexOf('.', i, end),
-                text.lastIndexOf('!', i, end),
-                text.lastIndexOf('?', i, end),
-                text.lastIndexOf('。', i, end),
-                text.lastIndexOf('！', i, end),
-                text.lastIndexOf('？', i, end),
-                text.lastIndexOf('；', i, end),
-                text.lastIndexOf('：', i, end),
-                text.lastIndexOf('\n', i, end)
-            );
-            if (lastPunct > i && lastPunct < end) {
-                end = lastPunct + 1;
-            }
-            const chunk = text.substring(i, end).trim();
-            if (chunk.length > 0) {
-                const span = document.createElement('span');
-                span.className = 'sentence';
-                span.dataset.index = sentenceSpans.length;
-                span.dataset.start = i;
-                span.dataset.end = end;
-                span.textContent = chunk;
-                textArea.appendChild(span);
-                sentenceSpans.push(span);
-            }
-            i = end;
-        }
+        const sentenceRegex = /[.!?]+(?:\s+|$)/;
+        const parts = text.split(sentenceRegex);
+        allSentences = parts.filter(s => s && s.trim().length > 0);
+        if (allSentences.length === 0) allSentences = [text.trim()];
+        let offset = 0;
+        allSentences.forEach((sentence, index) => {
+            const span = document.createElement('span');
+            span.className = 'sentence';
+            span.dataset.index = index;
+            span.dataset.start = offset;
+            span.dataset.end = offset + sentence.length;
+            span.textContent = sentence;
+            offset += sentence.length + 1;
+            textArea.appendChild(span);
+            sentenceSpans.push(span);
+        });
         textArea.style.minHeight = '400px';
-        console.log('渲染完成，句子数:', sentenceSpans.length);
+        console.log('渲染完成，句子数:', allSentences.length);
     }
 
     // ============ 13. 停止所有 TTS ============
     function stopAllTTS() {
-        if (chunkTimer) { clearTimeout(chunkTimer); chunkTimer = null; }
+        if (fullTextTimer) { clearTimeout(fullTextTimer); fullTextTimer = null; }
         if (cycleTimer) { clearTimeout(cycleTimer); cycleTimer = null; }
         try { speechSynthesis.cancel(); } catch (e) { console.log('cancel:', e); }
         currentUtterance = null;
@@ -1042,7 +1105,38 @@
         return text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
     }
 
-    // ============ 15. 全文阅读：播放（分句 + 定时器推进，彻底避免 Chrome 中断） ============
+    // ============ 15. 全文阅读：分句（按固定长度切分，确保不会提前结束） ============
+    function splitIntoChunks(text) {
+        const chunks = [];
+        let i = 0;
+        while (i < text.length) {
+            let end = i + 100; // 每段约 100 字
+            if (end > text.length) end = text.length;
+            // 尽量在标点符号处截断，避免单词/句子被切半
+            const lastPunct = Math.max(
+                text.lastIndexOf('.', i, end),
+                text.lastIndexOf('!', i, end),
+                text.lastIndexOf('?', i, end),
+                text.lastIndexOf('。', i, end),
+                text.lastIndexOf('！', i, end),
+                text.lastIndexOf('？', i, end),
+                text.lastIndexOf('；', i, end),
+                text.lastIndexOf('：', i, end),
+                text.lastIndexOf('\n', i, end)
+            );
+            if (lastPunct > i && lastPunct < end) {
+                end = lastPunct + 1;
+            }
+            const chunk = text.substring(i, end).trim();
+            if (chunk.length > 0) {
+                chunks.push(chunk);
+            }
+            i = end;
+        }
+        return chunks;
+    }
+
+    // ============ 16. 全文阅读：播放（分句 + 定时器推进，彻底避免 Chrome 中断） ============
     function playFullText(text) {
         stopCycleTTS();
         speechSynthesis.cancel();
@@ -1051,7 +1145,7 @@
         const cleaned = cleanText(text);
         if (!cleaned) return;
 
-        // 分句，每段约 100 字，减少 utterance 数量但又不会太长
+        // 分句，每句控制在 80-150 字，减少 utterance 数量但又不会太长
         fullTextChunks = splitIntoChunks(cleaned).filter(c => c && c.trim().length > 0);
         if (fullTextChunks.length === 0) return;
         currentChunkIndex = 0;
@@ -1315,7 +1409,7 @@
         isReadingText = false;
         fullTextChunks = [];
         currentChunkIndex = 0;
-        if (chunkTimer) { clearTimeout(chunkTimer); chunkTimer = null; }
+        if (fullTextTimer) { clearTimeout(fullTextTimer); fullTextTimer = null; }
         stopAllTTS();
     }
     function speakNextCycleWord() {
@@ -1636,6 +1730,23 @@
         showReviewCard();
     }
 
+    // ============ 复习模式循环播放按钮 ============
+    const reviewCycleBtn = document.getElementById('reviewCycleBtn');
+    reviewCycleBtn.addEventListener('click', () => {
+        if (isCyclingVocab) {
+            stopCycleTTS();
+            reviewCycleBtn.classList.remove('cycling');
+            return;
+        }
+        if (vocabulary.length === 0) {
+            showToast('生词本为空');
+            return;
+        }
+        stopFullTextTTS();
+        startCycleTTS();
+        reviewCycleBtn.classList.add('cycling');
+    });
+
     // ============ 23. 划词交互（PC + 手机触摸） ============
     function updateSelectionMark() {
         const selection = window.getSelection();
@@ -1652,10 +1763,24 @@
     textArea.addEventListener('touchend', (e) => {
         setTimeout(updateSelectionMark, 300);
     });
-    selectionMark.addEventListener('click', (e) => { e.stopPropagation(); addToVocabFromSelection(); selectionMark.style.display = 'none'; });
-    document.addEventListener('click', (e) => { if (!e.target.closest('#textArea') && !e.target.closest('.select-btn') && !e.target.closest('#vocabBar')) selectionMark.style.display = 'none'; });
-    document.addEventListener('touchstart', (e) => { if (!e.target.closest('#textArea') && !e.target.closest('.select-btn') && !e.target.closest('#vocabBar')) selectionMark.style.display = 'none'; });
-    document.addEventListener('keydown', (e) => { if (e.code === 'Escape') { stopAllTTS(); selectionMark.style.display = 'none'; } });
+    selectionMark.addEventListener('click', (e) => {
+        e.stopPropagation();
+        addToVocabFromSelection();
+        selectionMark.style.display = 'none';
+    });
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('#textArea') && !e.target.closest('.select-btn') && !e.target.closest('#vocabBar')) {
+            selectionMark.style.display = 'none';
+        }
+    });
+    document.addEventListener('touchstart', (e) => {
+        if (!e.target.closest('#textArea') && !e.target.closest('.select-btn') && !e.target.closest('#vocabBar')) {
+            selectionMark.style.display = 'none';
+        }
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.code === 'Escape') { stopAllTTS(); selectionMark.style.display = 'none'; }
+    });
 
     // ============ 24. Toast ============
     function showToast(msg) { toast.textContent = msg; toast.classList.add('visible'); setTimeout(() => toast.classList.remove('visible'), 3000); }
@@ -1677,7 +1802,7 @@
         }
     }, { passive: false });
 
-    console.log('英语阅读助手已加载（含 txt/docx/xlsx/pdf 支持 + 移动端语音兜底 + 正文编辑功能）');
+    console.log('英语阅读助手已加载（含 txt/docx/xlsx/pdf 支持 + 移动端语音兜底）');
 
     // ============ PWA Service Worker 注册 ============
     if ('serviceWorker' in navigator) {
